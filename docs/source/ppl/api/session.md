@@ -105,12 +105,12 @@ A live, read-only value from the current caller's session.
 ## PostMessage
 
 ```PPL
-Session.PostMessage(Area area, [MSGHEADER header], [STRING initialText]) Msg
+Session.PostMessage(Area area, [MSGHEADER header], [STRING initialText], [BOOLEAN skipHeaderPrompts]) Msg
 ```
 
 Instance function.
 
-Runs normal message entry in the target area, including the editor and saving. Optional header and editable initial text supply defaults. Returns the saved MSG, or an invalid MSG on abort; errors update Error.Last().
+Opens the message editor in the target area. By default, the header supplies editable prompt defaults. With skipHeaderPrompts = TRUE, validates the supplied header and opens the editor without header prompts or a return receipt. Returns the saved MSG, or an invalid MSG on abort; errors update Error.Last().
 
 ## ReplyHeader
 

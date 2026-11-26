@@ -2340,7 +2340,7 @@ kept in a variable still answers with what the session became:
 | `Language` | `STRING` | Selected language |
 | `IsLocal`, `IsSysop` | `BOOLEAN` | How the caller got on |
 | `RequestPasswordRecovery(userName)` | `BOOLEAN` | Request recovery mail for a login name or alias |
-| `PostMessage(area [, header [, initialText]])` | `MSG` | Compose and save a new message in the given area |
+| `PostMessage(area [, header [, initialText [, skipHeaderPrompts]]])` | `MSG` | Compose and save a new message in the given area |
 | `ReplyMessage(original [, header [, initialText]])` | `MSG` | Compose and save a reply in the original message's area |
 | `EditMessage(original [, header])` | `MSG` | Edit and replace the same stored message |
 | `ReplyHeader(original)` | `MSGHEADER` | Obtain the normal reply defaults without opening the editor |
@@ -2406,6 +2406,15 @@ callers with header-edit permission. For existing messages, the privacy prompt
 requires protect/unprotect permission and the header dialogue requires message
 entry permission. `EditMessage(original)` without a header opens only the normal
 text editor. Header changes remain part of the draft until it is saved.
+
+If the PPE has already collected the header, use
+`Session.PostMessage(area, header, initialText, TRUE)` to open the editor
+without asking any header questions. Supply one explicit recipient (`@LIST@`
+is interactive only). The board checks the header against the target area's
+rules; an invalid recipient or conflicting privacy setting fails rather than
+falling back to `ALL` or public mail. No return receipt is requested. The
+caller can still edit the body, save, or abort. Omitting the flag or passing
+`FALSE` keeps the usual prompts.
 
 ```PPL
 AREA area = Session.Area

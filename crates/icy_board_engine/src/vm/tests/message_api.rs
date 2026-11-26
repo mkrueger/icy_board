@@ -640,6 +640,83 @@ EXIT
 }
 
 #[tokio::test]
+async fn post_message_skips_only_header_input_when_requested() {
+    for (flag, input, recipient, subject, receipt) in [
+        (", TRUE", "\rS\r", "Spike", "Comment to SysOp", false),
+        ("", "Other\rChanged\rR\rY\r\rS\r", "Other", "Changed", true),
+        (", FALSE", "Other\rChanged\rR\rY\r\rS\r", "Other", "Changed", true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, _peer) = fixture(root.path(), input, false).await;
+        state.session.fse_mode = FSEMode::No;
+        state.get_board().await.conferences[1].sec_request_rr = SecurityExpression::from_req_security(0);
+        let result = execute(
+            &mut state,
+            root.path(),
+            &format!(
+                r#"
+MSGHEADER header
+header.To = "Spike"
+header.Subject = "Comment to SysOp"
+header.IsPrivate = TRUE
+MSG saved = Session.PostMessage(Board.Conferences[1].Areas[0], header, "Hi Spike!"{flag})
+FCREATE 1, "status.txt", O_WR, S_DN
+FPUTLN 1, saved.Valid
+FCLOSE 1
+EXIT
+"#
+            ),
+        )
+        .await;
+        assert_eq!(result, "1");
+        let base = JamMessageBase::open(root.path().join("area1")).unwrap();
+        let msg = base.read_message(2).unwrap();
+        assert_eq!(msg.header().to().unwrap().to_string(), recipient);
+        assert_eq!(msg.header().subject().unwrap().to_string(), subject);
+        assert!(msg.header().is_private());
+        assert_eq!(msg.header().is_receipt_req(), receipt);
+        assert_eq!(msg.text().to_string().trim_end(), "Hi Spike!");
+    }
+}
+
+#[tokio::test]
+async fn post_message_without_prompts_rejects_invalid_headers_before_editing() {
+    for (to, validate, disallow_private) in [
+        ("ALL", false, false),
+        ("Spike", false, true),
+        ("Spike", true, false),
+        ("", false, false),
+        ("@LIST@", false, false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, _peer) = fixture(root.path(), "", false).await;
+        state.get_board().await.conferences[1].disallow_private_msgs = disallow_private;
+        state.get_board().await.config.message.validate_to_name = validate;
+        let result = execute(
+            &mut state,
+            root.path(),
+            &format!(
+                r#"
+MSGHEADER header
+header.To = "{to}"
+header.Subject = "Comment to SysOp"
+header.IsPrivate = TRUE
+MSG saved = Session.PostMessage(Board.Conferences[1].Areas[0], header, "", TRUE)
+ERROR failure = Error.Last()
+FCREATE 1, "status.txt", O_WR, S_DN
+FPUTLN 1, saved.Valid, ":", failure.OK
+FCLOSE 1
+EXIT
+"#
+            ),
+        )
+        .await;
+        assert_eq!(result, "0:0", "recipient {to:?}");
+        assert_eq!(JamMessageBase::open(root.path().join("area1")).unwrap().highest_message_number(), 1);
+    }
+}
+
+#[tokio::test]
 async fn message_api_initial_text_cannot_bypass_line_limit() {
     let root = tempfile::tempdir().unwrap();
     let (mut state, _peer) = fixture(root.path(), "", false).await;

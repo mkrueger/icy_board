@@ -1,5 +1,6 @@
 use crate::datetime::IcbDate;
 use crate::icy_board::conferences::ConferenceType;
+use crate::icy_board::state::ppl_message::MessageHeader;
 use crate::icy_board::state::user_commands::mods::messagereader::message_security::set_security_kind;
 use crate::{Res, icy_board::state::IcyBoardState};
 
@@ -72,7 +73,7 @@ fn soundex_name(name: &str) -> Vec<String> {
 
 impl IcyBoardState {
     pub async fn enter_message(&mut self) -> Res<()> {
-        if let Err(error) = self.enter_message_with_defaults(None, "", &mut None).await {
+        if let Err(error) = self.enter_message_with_defaults(None, "", false, &mut None).await {
             if error.is::<super::message_attachment::MessageCreditDenied>() {
                 return Ok(());
             }
@@ -87,8 +88,9 @@ impl IcyBoardState {
 
     pub(crate) async fn enter_message_with_defaults(
         &mut self,
-        header: Option<&crate::icy_board::state::ppl_message::MessageHeader>,
+        header: Option<&MessageHeader>,
         initial_text: &str,
+        skip_header_prompts: bool,
         saved: &mut Option<crate::icy_board::state::ppl_message::PplMessage>,
     ) -> Res<()> {
         if self.session.current_conference.is_read_only {
@@ -121,13 +123,92 @@ impl IcyBoardState {
             }
         }
         self.set_activity(NodeStatus::EnterMessage).await;
+        let (from, to, subject, options) = if skip_header_prompts {
+            let header = header.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing message header"))?;
+            let to = header.to.trim();
+            let conf = &self.session.current_conference;
+            if to.is_empty() || to.eq_ignore_ascii_case("@LIST@") || to.chars().count() > if conf.long_to_names { 120 } else { 25 } {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Expected a single message recipient").into());
+            }
+            if header.from.chars().count() > 25 || header.subject.chars().count() > 54 || (header.subject.is_empty() && !conf.long_to_names) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid sender or subject").into());
+            }
+            if self.recipient_problem(to).await.is_some() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Unknown or unregistered message recipient").into());
+            }
+            let private = header.is_private;
+            if (private && (to.eq_ignore_ascii_case("ALL") || conf.disallow_private_msgs))
+                || (!private && (conf.private_msgs || conf.conference_type == ConferenceType::InternetEmail))
+            {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Message privacy conflicts with the target area").into());
+            }
+            let mut options = MessageOptions {
+                attributes: if private { attributes::MSG_PRIVATE } else { 0 },
+                password: None,
+                packout_date: None,
+                sub_fields: Vec::new(),
+            };
+            if conf.echo_mail_in_conference {
+                options.attributes |= attributes::MSG_TYPEECHO;
+                if !private && is_usenet(&conf.conference_type) && !conf.name.is_empty() {
+                    options.sub_fields.push(MessageSubfield::new(
+                        SubfieldType::FTSKludge,
+                        BString::from(format!("NEWSGROUPS: {}", conf.name)),
+                    ));
+                }
+            } else {
+                options.attributes |= attributes::MSG_TYPELOCAL;
+            }
+            (header.from.clone(), to.to_string(), header.subject.clone(), options)
+        } else if let Some(fields) = self.prompt_message_header(header).await? {
+            fields
+        } else {
+            return Ok(());
+        };
+
+        let mut message = jamjam::jam::JamMessage::default()
+            .with_from(from.into())
+            .with_to(to.clone().into())
+            .with_subject(subject.into())
+            .with_text(initial_text.into())
+            .with_date_time(Utc::now())
+            .with_attributes(options.attributes | attributes::MSG_LOCAL);
+        if let Some(password) = options.password {
+            message = message.with_password(&password.into());
+        }
+        if let Some(date) = options.packout_date {
+            message = message.with_packout_date(date);
+        }
+        for field in options.sub_fields {
+            message = message.with_sub_field(field);
+        }
+        if to.contains('@')
+            && !to.eq_ignore_ascii_case("@LIST@")
+            && !message.header().sub_fields.iter().any(|field| field.field_type() == SubfieldType::AddressD)
+        {
+            message = message.with_sub_field(MessageSubfield::new(SubfieldType::AddressD, to.into()));
+        }
+        self.write_message_with_result(
+            self.session.current_conference_number as i32,
+            self.session.current_message_area as i32,
+            message,
+            Vec::new(),
+            IceText::SavingMessage,
+            true,
+            saved,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn prompt_message_header(&mut self, header: Option<&MessageHeader>) -> Res<Option<(String, String, String, MessageOptions)>> {
         let from = if let Some(header) = header {
             self.get_message_sender(&header.from).await?
         } else {
             self.session.get_username_or_alias()
         };
         if self.session.is_logoff_requested() {
-            return Ok(());
+            return Ok(None);
         }
 
         // PCBoard joins the arguments into the recipient field and then still
@@ -148,7 +229,7 @@ impl IcyBoardState {
         let default_to = if to.trim().is_empty() { "ALL".to_string() } else { to.trim().to_string() };
 
         let Some(mut to) = self.get_message_recipient(IceText::MessageTo, default_to, false).await? else {
-            return Ok(());
+            return Ok(None);
         };
 
         let mut carbon_fields = Vec::new();
@@ -185,7 +266,7 @@ impl IcyBoardState {
             .await?;
 
         if self.session.is_logoff_requested() || (subject.is_empty() && !self.session.current_conference.long_to_names) {
-            return Ok(());
+            return Ok(None);
         }
 
         let to_all = to.eq_ignore_ascii_case("ALL");
@@ -196,40 +277,7 @@ impl IcyBoardState {
             self.get_message_options(to_all, !carbon_fields.is_empty()).await?
         };
         options.sub_fields.extend(carbon_fields);
-
-        let mut message = jamjam::jam::JamMessage::default()
-            .with_from(from.into())
-            .with_to(to.clone().into())
-            .with_subject(subject.into())
-            .with_text(initial_text.into())
-            .with_date_time(Utc::now())
-            .with_attributes(options.attributes | attributes::MSG_LOCAL);
-        if let Some(password) = options.password {
-            message = message.with_password(&password.into());
-        }
-        if let Some(date) = options.packout_date {
-            message = message.with_packout_date(date);
-        }
-        for field in options.sub_fields {
-            message = message.with_sub_field(field);
-        }
-        if to.contains('@')
-            && !to.eq_ignore_ascii_case("@LIST@")
-            && !message.header().sub_fields.iter().any(|field| field.field_type() == SubfieldType::AddressD)
-        {
-            message = message.with_sub_field(MessageSubfield::new(SubfieldType::AddressD, to.into()));
-        }
-        self.write_message_with_result(
-            self.session.current_conference_number as i32,
-            self.session.current_message_area as i32,
-            message,
-            Vec::new(),
-            IceText::SavingMessage,
-            true,
-            saved,
-        )
-        .await?;
-        Ok(())
+        Ok(Some((from, to, subject, options)))
     }
 
     pub(crate) async fn get_message_sender(&mut self, default: &str) -> Res<String> {
@@ -269,6 +317,31 @@ impl IcyBoardState {
         Ok(from)
     }
 
+    async fn recipient_problem(&self, to: &str) -> Option<IceText> {
+        let board = self.get_board().await;
+        let conf = &self.session.current_conference;
+        if !board.config.message.validate_to_name
+            || conf.echo_mail_in_conference
+            || (conf.long_to_names && to.chars().count() > 25)
+            || to.eq_ignore_ascii_case("ALL")
+            || to.eq_ignore_ascii_case("SYSOP")
+        {
+            return None;
+        }
+        let Some(index) = board.users.find_by_name(to) else {
+            return Some(IceText::CouldntFindInUsers);
+        };
+        let conference = self.session.current_conference_number as usize;
+        let user = &board.users[index];
+        let registered = (conf.allow_aliases || user.name.eq_ignore_ascii_case(to))
+            && (conference == 0
+                || user
+                    .conference_flags
+                    .get(&conference)
+                    .is_some_and(|flags| flags.contains(ConferenceFlags::Registered)));
+        (!registered).then_some(IceText::UserNotRegisteredInConference)
+    }
+
     pub(crate) async fn get_message_recipient(&mut self, prompt: IceText, mut default_to: String, empty_ends: bool) -> Res<Option<String>> {
         'recipient: loop {
             let answer = self
@@ -299,45 +372,12 @@ impl IcyBoardState {
                 continue;
             }
 
-            let validate = self.get_board().await.config.message.validate_to_name && !self.session.current_conference.echo_mail_in_conference;
-            if !validate
-                || (self.session.current_conference.long_to_names && to.chars().count() > 25)
-                || to.eq_ignore_ascii_case("ALL")
-                || to.eq_ignore_ascii_case("SYSOP")
-            {
+            let Some(problem) = self.recipient_problem(&to).await else {
                 return Ok(Some(to));
-            }
-
-            let conference = self.session.current_conference_number as usize;
-            let (found, registered) = {
-                let board = self.get_board().await;
-                match board.users.find_by_name(&to) {
-                    Some(index) => {
-                        let registered = (self.session.current_conference.allow_aliases || board.users[index].name.eq_ignore_ascii_case(&to))
-                            && (conference == 0
-                                || board.users[index]
-                                    .conference_flags
-                                    .get(&conference)
-                                    .is_some_and(|flags| flags.contains(ConferenceFlags::Registered)));
-                        (true, registered)
-                    }
-                    None => (false, false),
-                }
             };
-            if found && registered {
-                return Ok(Some(to));
-            }
-
+            let found = matches!(problem, IceText::UserNotRegisteredInConference);
             self.session.op_text.clone_from(&to);
-            self.display_text(
-                if found {
-                    IceText::UserNotRegisteredInConference
-                } else {
-                    IceText::CouldntFindInUsers
-                },
-                display_flags::NEWLINE | display_flags::LFBEFORE,
-            )
-            .await?;
+            self.display_text(problem, display_flags::NEWLINE | display_flags::LFBEFORE).await?;
             let retry = self
                 .input_field(
                     if found { IceText::ReEnterUsersName } else { IceText::DoSoundexSearch },
@@ -355,6 +395,7 @@ impl IcyBoardState {
                 return Ok(None);
             }
             if !found && (retry.is_empty() || retry.eq_ignore_ascii_case("S")) {
+                let conference = self.session.current_conference_number as usize;
                 let candidates = {
                     let board = self.get_board().await;
                     let key = soundex_name(&to);

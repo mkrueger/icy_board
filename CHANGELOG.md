@@ -8,6 +8,12 @@ releases.
 
 ## [Unreleased]
 
+### Added
+
+- PPL 4.00 PPEs can pass `TRUE` as the fourth argument to `Session.PostMessage`
+  to open the normal editor with a validated header and no return receipt,
+  without answering header prompts. Existing calls remain interactive.
+
 ## [0.3.1] - 2026-11-01
 
 ### Fixed

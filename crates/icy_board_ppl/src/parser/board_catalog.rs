@@ -476,6 +476,7 @@ fn register_remaining_members<F: UserDataMemberRegistry>(id: usize, registry: &m
                     ("area", V::UserData(MESSAGE_AREA_ID as u32)),
                     ("header", V::UserData(super::MSG_HEADER_ID as u32)),
                     ("initialText", V::UnboundedString),
+                    ("skipHeaderPrompts", V::Boolean),
                 ],
                 1,
                 V::UserData(MSG_ID as u32),

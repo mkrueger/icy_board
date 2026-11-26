@@ -387,7 +387,11 @@ mod message_api {
             tokens,
         };
         if post {
-            context.state.enter_message_with_defaults(header.as_ref(), &initial_text, saved).await?;
+            let skip_header_prompts = arguments.get(3).is_some_and(VariableValue::as_bool);
+            context
+                .state
+                .enter_message_with_defaults(header.as_ref(), &initial_text, skip_header_prompts, saved)
+                .await?;
         } else {
             let mut source = source.unwrap();
             source.path = current_path;
