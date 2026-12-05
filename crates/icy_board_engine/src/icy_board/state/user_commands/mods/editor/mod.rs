@@ -59,6 +59,18 @@ impl EditState {
     const HEADER_SIZE: i32 = 3;
     const MAX_VISIBLE_LINES: usize = 20;
 
+    pub(crate) fn set_initial_text(&mut self, text: &str, cursor_at_end: bool) {
+        self.msg = if cursor_at_end && !text.is_empty() {
+            text.split('\n').map(str::to_string).collect()
+        } else {
+            text.lines().map(str::to_string).collect()
+        };
+        self.cursor = Position::default();
+        if cursor_at_end && let Some(last) = self.msg.last() {
+            self.cursor = (last.chars().count(), self.msg.len() - 1).into();
+        }
+    }
+
     fn visible_line_count(page_len: u16) -> usize {
         if page_len == 0 || page_len >= 22 {
             Self::MAX_VISIBLE_LINES
@@ -533,6 +545,12 @@ impl EditState {
     async fn insline(&mut self, state: &mut IcyBoardState) -> Res<()> {
         self.cursor.y = self.cursor.y.clamp(0, self.msg.len() as i32);
         let mut edit_line = String::new();
+        let mut existing_line = self.cursor.y as usize + 1 == self.msg.len()
+            && (self.cursor.x > 0 || self.msg.last().is_some_and(String::is_empty));
+        if existing_line {
+            edit_line = self.msg.pop().unwrap();
+            self.cursor.x = 0;
+        }
         loop {
             if self.msg.len() >= self.max_lines {
                 state.display_text(IceText::TextEntryFull, display_flags::NEWLINE).await?;
@@ -543,11 +561,15 @@ impl EditState {
                 return Ok(());
             }
             if new_line.is_empty() && next_line.is_empty() {
+                if existing_line {
+                    self.msg.insert(self.cursor.y as usize, String::new());
+                }
                 return Ok(());
             }
             self.msg.insert(self.cursor.y as usize, new_line);
             self.cursor.y += 1;
             edit_line = next_line;
+            existing_line = false;
         }
     }
 

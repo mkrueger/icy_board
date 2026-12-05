@@ -308,7 +308,7 @@ mod message_api {
             .unwrap_or_default()
             .replace("\r\n", "\n")
             .replace('\r', "\n");
-        if initial_text.lines().count() > state.get_board().await.config.message.max_msg_lines.max(1) as usize {
+        if !initial_text.is_empty() && initial_text.split('\n').count() > state.get_board().await.config.message.max_msg_lines.max(1) as usize {
             return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "Initial text exceeds the message line limit").into());
         }
         if let Some(header) = &mut header {

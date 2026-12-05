@@ -2435,7 +2435,11 @@ replyHeader.Subject = "Another topic"
 MSG response = Session.ReplyMessage(original, replyHeader, preparedText)
 ```
 
-`initialText` is an editable body, not a protected prefix. Replies retain the
+`initialText` is an editable body, not a protected prefix. The internal editor
+starts the cursor at its end, preserving trailing CRLF, LF or CR line breaks.
+One trailing line break starts the cursor directly below the last text line;
+two leave a blank line before the cursor. External editors control their own
+cursor positioning. Replies retain the
 original as an authorized quote source and derive numeric/network reply links
 from it. Reply defaults account for private/netmail messages and replies to the
 caller's own message. `ReplyHeader` performs read/password checks but opens no

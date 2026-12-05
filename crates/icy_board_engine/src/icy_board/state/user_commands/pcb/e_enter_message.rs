@@ -195,6 +195,7 @@ impl IcyBoardState {
             Vec::new(),
             IceText::SavingMessage,
             true,
+            !initial_text.is_empty(),
             saved,
         )
         .await?;

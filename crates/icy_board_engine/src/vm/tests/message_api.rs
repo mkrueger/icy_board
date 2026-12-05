@@ -618,7 +618,7 @@ PRINT source.Header.Subject, ":", headers[0].Subject, ":", headers[1].IsPrivate
 #[tokio::test]
 async fn message_api_internal_editor_keeps_quotes_with_initial_text() {
     let root = tempfile::tempdir().unwrap();
-    let (mut state, _peer) = fixture(root.path(), "\r\r\r\rQ 1 1\rS\r", false).await;
+    let (mut state, _peer) = fixture(root.path(), "\r\r\r\r\rQ 1 1\rS\r", false).await;
     state.session.fse_mode = FSEMode::No;
     let result = execute(
         &mut state,
@@ -637,6 +637,59 @@ EXIT
     assert!(result.starts_with("1:"), "{result:?}");
     assert!(result.contains("Prepared reply"), "{result:?}");
     assert!(result.contains("-> Original body"), "{result:?}");
+}
+
+#[tokio::test]
+async fn message_api_initial_text_cursor_appends_in_both_internal_editors() {
+    for fse in [false, true] {
+        for (breaks, suffix) in [
+            ("", ""),
+            (" + CHR(13) + CHR(10)", "\n"),
+            (" + CHR(13) + CHR(10) + CHR(13) + CHR(10)", "\n\n"),
+            (" + CHR(10)", "\n"),
+            (" + CHR(13)", "\n"),
+        ] {
+            for reply in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let input = format!("{}My message{}S\r", if reply { "\r\r\r" } else { "" }, if fse { "\x15" } else { "\r\r" });
+                let (mut state, _peer) = fixture(root.path(), &input, false).await;
+                state.session.fse_mode = if fse { FSEMode::Yes } else { FSEMode::No };
+                state.get_board().await.config.message.external_editor.mode = ExternalEditorMode::Internal;
+                let call = if reply {
+                    "Session.ReplyMessage(original, header, body)"
+                } else {
+                    "Session.PostMessage(Board.Conferences[1].Areas[0], header, body, TRUE)"
+                };
+                let result = execute(
+                    &mut state,
+                    root.path(),
+                    &format!(
+                        r#"
+MSG original = Board.Conferences[1].Areas[0].Read(1)
+MSGHEADER header
+header.To = "Spike"
+header.Subject = "Comment to SysOp"
+header.IsPrivate = TRUE
+STRING body = "Hi Spike!"{breaks}
+MSG saved = {call}
+FCREATE 1, "status.txt", O_WR, S_DN
+FPUTLN 1, saved.Valid
+FCLOSE 1
+EXIT
+"#
+                    ),
+                )
+                .await;
+                assert_eq!(result, "1", "fse={fse}, reply={reply}, breaks={breaks}");
+                let base = JamMessageBase::open(root.path().join("area1")).unwrap();
+                assert_eq!(
+                    base.read_message(2).unwrap().text().to_string(),
+                    format!("Hi Spike!{suffix}My message"),
+                    "fse={fse}, reply={reply}, breaks={breaks}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

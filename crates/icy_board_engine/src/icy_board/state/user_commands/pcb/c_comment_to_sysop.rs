@@ -11,7 +11,6 @@ use crate::{
 };
 use bstr::BString;
 use chrono::{DateTime, Utc};
-use icy_engine::Position;
 use jamjam::jam::{
     JamMessage, attributes,
     msg_header::{MessageSubfield, SubfieldType},
@@ -186,6 +185,10 @@ impl IcyBoardState {
     /// own authorization and replacement; all header metadata is preserved.
     /// Quote text must have passed the caller's read/password checks.
     pub(crate) async fn edit_message_context(&mut self, message: &mut JamMessage, quote_text: Vec<String>) -> Res<EditResult> {
+        self.edit_message_context_with_cursor(message, quote_text, false).await
+    }
+
+    async fn edit_message_context_with_cursor(&mut self, message: &mut JamMessage, quote_text: Vec<String>, cursor_at_end: bool) -> Res<EditResult> {
         self.displaycmdfile("preedit").await?;
 
         // PCBoard asks whether to use the full screen editor unless the user has a
@@ -202,15 +205,16 @@ impl IcyBoardState {
             to: message.to().map(ToString::to_string).unwrap_or_default(),
             subj: message.header().subject().map(ToString::to_string).unwrap_or_default(),
             editor_details: None,
-            msg: message.text().to_string().lines().map(str::to_string).collect(),
+            msg: Vec::new(),
             quote_text,
-            cursor: Position::new(0, 0),
+            cursor: Default::default(),
             use_fse,
             insert_mode: use_fse,
             top_line: 0,
             max_line_length: 79,
             max_lines: self.get_board().await.config.message.max_msg_lines.max(1) as usize,
         };
+        editor.set_initial_text(&message.text().to_string(), cursor_at_end);
 
         let external = self.get_board().await.config.message.external_editor.clone();
         loop {
@@ -268,7 +272,7 @@ impl IcyBoardState {
     ) -> Res<EditResult> {
         let mut saved = None;
         match self
-            .write_message_with_result(conf, area, message, quote_text, text, allow_carbon_copy, &mut saved)
+            .write_message_with_result(conf, area, message, quote_text, text, allow_carbon_copy, false, &mut saved)
             .await
         {
             Err(error) if saved.is_none() && error.is::<super::message_attachment::MessageCreditDenied>() => Ok(EditResult::Abort),
@@ -284,6 +288,7 @@ impl IcyBoardState {
         quote_text: Vec<String>,
         text: IceText,
         allow_carbon_copy: bool,
+        cursor_at_end: bool,
         saved: &mut Option<crate::icy_board::state::ppl_message::PplMessage>,
     ) -> Res<EditResult> {
         if !self.message_write_allowed(conf, &message).await? {
@@ -293,7 +298,7 @@ impl IcyBoardState {
             return Err(super::message_attachment::MessageCreditDenied.into());
         }
         let mut attachments = self.message_attachment_cleanup(&message);
-        let result = self.edit_message_context(&mut message, quote_text).await?;
+        let result = self.edit_message_context_with_cursor(&mut message, quote_text, cursor_at_end).await?;
         attachments.track(&message)?;
         if result == EditResult::Abort || self.session.is_logoff_requested() {
             return Ok(EditResult::Abort);

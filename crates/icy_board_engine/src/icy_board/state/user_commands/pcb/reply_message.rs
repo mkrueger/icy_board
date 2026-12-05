@@ -484,6 +484,7 @@ impl IcyBoardState {
                 body.to_string().replace("\r\n", "\n").replace('\r', "\n").lines().map(str::to_string).collect(),
                 IceText::SavingMessage,
                 true,
+                !initial_text.is_empty(),
                 saved,
             )
             .await?;

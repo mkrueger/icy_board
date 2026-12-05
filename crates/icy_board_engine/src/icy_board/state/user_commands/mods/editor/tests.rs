@@ -30,6 +30,39 @@ fn full_screen_viewport_reserves_the_pcboard_footer() {
 }
 
 #[test]
+fn initial_text_cursor_preserves_trailing_lines_and_character_columns() {
+    for (text, expected, cursor) in [
+        ("", vec![], (0, 0)),
+        ("Hi Spike!", vec!["Hi Spike!"], (9, 0)),
+        ("Hi Spike!\n", vec!["Hi Spike!", ""], (0, 1)),
+        ("Hi Spike!\n\n", vec!["Hi Spike!", "", ""], (0, 2)),
+        ("Hi\ncafé", vec!["Hi", "café"], (4, 1)),
+    ] {
+        let mut editor = create_state("");
+        editor.set_initial_text(text, true);
+        assert_eq!(expected, editor.msg);
+        assert_eq!(cursor, (editor.cursor.x, editor.cursor.y));
+    }
+    let mut editor = create_state("");
+    editor.set_initial_text("Existing message", false);
+    assert_eq!((0, 0), (editor.cursor.x, editor.cursor.y));
+}
+
+#[tokio::test]
+async fn initial_text_cursor_is_rendered_below_the_greeting() {
+    for (text, row) in [("Hi Spike!\n", 3), ("Hi Spike!\n\n", 4)] {
+        let (mut board, _peer) = input_state("").await;
+        let mut editor = create_state("");
+        editor.use_fse = true;
+        editor.set_initial_text(text, true);
+        editor.redraw_fse(&mut board).await.unwrap();
+        assert_eq!((0, row), (board.user_screen.buffer.caret.x, board.user_screen.buffer.caret.y));
+        let rendered = crate::icy_board::state::screen_to_pcboard_text(&board.user_screen.buffer.buffer).unwrap();
+        assert!(rendered.contains("Hi Spike!"), "{rendered:?}");
+    }
+}
+
+#[test]
 fn test_fse_enter_eol() {
     let mut state = create_state("FooBar|");
     let update = state.press_enter();
