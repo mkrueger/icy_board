@@ -138,6 +138,35 @@ error_parent_board_config_help =
     Command help: { $program } --help
     Guide: https://github.com/mkrueger/icy_board/blob/main/docs/gettingstarted.md
 run_ppe_completed = Run completed - press any key to exit
+pcboard_local_status_bar = PCBoard local status bar
+pcboard_local_status_bar-status = Use two PCBoard status lines instead of one IcyBoard line
+pcboard_local_status_bar-help = The default leaves 24 rows for local callers. Enable this to use the classic 23-row screen.
+local_connected = Connected
+local_no_caller = Not logged in
+local_caller_title = Caller information
+local_caller_close = Esc: Close
+local_caller_scroll = ↑↓ Scroll · Esc: Close
+local_caller_session = Session
+local_caller_contact = Contact
+local_caller_statistics = Statistics
+local_caller_duration = Connected
+local_caller_remaining = Time left
+local_caller_unlimited = Unlimited
+local_caller_name = Name
+local_caller_city = Location
+local_caller_home_phone = Home phone
+local_caller_business_phone = Business phone
+local_caller_security = Security
+local_caller_conference = Conference
+local_caller_calls = Calls
+local_caller_last_login = Last login
+local_caller_uploads = Uploads
+local_caller_downloads = Downloads
+local_caller_messages_read = Messages read
+local_caller_messages_written = Messages written
+local_caller_email = Email
+local_caller_comment = Comment
+local_caller_sysop_comment = SysOp comment
 
 # Shown for an option the board does not read yet
 option_not_read_yet = the board does not act on this yet

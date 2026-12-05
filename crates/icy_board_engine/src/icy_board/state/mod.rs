@@ -887,6 +887,8 @@ pub struct NodeState {
     pub node_number: usize,
     pub connection_type: ConnectionType,
     pub logon_time: DateTime<Utc>,
+    /// Clock used by the local console: session start and total limit in minutes (zero = unlimited).
+    pub local_session_clock: Option<(DateTime<Utc>, i32)>,
     pub handle: Option<thread::JoinHandle<Res<()>>>,
 }
 
@@ -912,6 +914,7 @@ impl NodeState {
             connection_type,
             handle: None,
             logon_time: Utc::now(),
+            local_session_clock: None,
         }
     }
 }
@@ -1274,6 +1277,11 @@ impl IcyBoardState {
             return;
         }
         let online = (Utc::now() - self.session.login_date).num_minutes();
+        if self.session.is_local
+            && let Some(node) = self.node_state.lock().await.get_mut(self.node).and_then(Option::as_mut)
+        {
+            node.local_session_clock = Some((self.session.login_date, self.session.time_limit));
+        }
         if !limits::session_expired(self.session.time_limit, online) {
             return;
         }

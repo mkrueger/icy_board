@@ -92,12 +92,13 @@ fn a_local_session_knows_that_it_is_local() {
     assert!(output.starts_with("LOCAL=1"), "{output:?}");
 }
 
-/// The console keeps its last two rows for the status bar, so the board is given the rows
-/// above them and scrolls there rather than writing behind the bar.
+/// PPEs must see the writable area, not the full console including its status bar.
 #[test]
 fn a_local_session_gets_the_rows_the_status_bar_leaves() {
-    let output = test_ppe_output(";$LANGVERSION 400\nPRINT \"SIZE=\", Terminal.Info.Columns, \"x\", Terminal.Info.Rows", |_| {});
-
+    let source = ";$LANGVERSION 400\nPRINT \"SIZE=\", Terminal.Info.Columns, \"x\", Terminal.Info.Rows";
+    let output = test_ppe_output(source, |_| {});
+    assert!(output.starts_with("SIZE=80x24"), "{output:?}");
+    let output = test_ppe_output(source, |board| board.config.options.pcboard_local_status_bar = true);
     assert!(output.starts_with("SIZE=80x23"), "{output:?}");
 }
 
@@ -150,6 +151,7 @@ fn login_ppe_display_matches_pcboard_local_paging() {
             ),
             &"\r".repeat(newlines / 22),
             |board| {
+                board.config.options.pcboard_local_status_bar = true;
                 board.users[0].page_len = 24;
                 board
                     .default_display_text

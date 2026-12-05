@@ -25,6 +25,7 @@ impl ConfigSwitches {
                 cfg_entry_bool!("default_graphics_at_login", label_width, switches, default_graphics_at_login, lock),
                 cfg_entry_bool!("non_graphics", label_width, switches, non_graphics, lock),
                 cfg_entry_bool!("exclude_local_calls_stats", label_width, switches, exclude_local_calls_stats, lock),
+                cfg_entry_bool!("pcboard_local_status_bar", label_width, options, pcboard_local_status_bar, lock),
                 ConfigEntry::Item(
                     ListItem::new(
                         get_text("display_news_behavior"),

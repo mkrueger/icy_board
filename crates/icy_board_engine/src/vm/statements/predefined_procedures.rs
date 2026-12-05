@@ -929,6 +929,7 @@ pub async fn rdunet(vm: &mut VirtualMachine<'_>, args: &[PPEExpr]) -> Res<()> {
             node_number: node.node_number,
             connection_type: node.connection_type,
             logon_time: node.logon_time,
+            local_session_clock: None,
             handle: None,
         });
     } else {
@@ -948,6 +949,7 @@ pub async fn rdunet(vm: &mut VirtualMachine<'_>, args: &[PPEExpr]) -> Res<()> {
             node_number: node as usize,
             connection_type: icy_net::ConnectionType::Channel,
             logon_time: DateTime::<Utc>::MIN_UTC,
+            local_session_clock: None,
             handle: None,
         });
     }

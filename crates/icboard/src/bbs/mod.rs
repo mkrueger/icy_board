@@ -337,7 +337,7 @@ async fn run_client_session(cmd: &mut PcbBoardCommand, login_options: Option<Log
     cmd.state.session.is_local = local;
     if local {
         cmd.state.session.term_caps = TerminalCaps::LOCAL;
-        let (width, height) = crate::tui::LOCAL_SCREEN_SIZE;
+        let (width, height) = crate::tui::local_screen_size(cmd.state.board.lock().await.config.options.pcboard_local_status_bar);
         cmd.state.set_terminal_size(width, height);
     } else if let Err(err) = cmd.state.detect_terminal().await {
         log::warn!("Terminal detection failed: {err}");

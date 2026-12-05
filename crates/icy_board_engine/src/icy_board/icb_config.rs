@@ -939,6 +939,9 @@ pub struct LimitOptions {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BoardOptions {
     #[serde(default)]
+    pub pcboard_local_status_bar: bool,
+
+    #[serde(default)]
     pub give_user_password_to_doors: bool,
 
     #[serde(default)]
@@ -1479,6 +1482,7 @@ impl IcbConfig {
                 max_number_upload_descr_lines: 20,
             },
             options: BoardOptions {
+                pcboard_local_status_bar: false,
                 give_user_password_to_doors: false,
                 page_bell: true,
                 page_notification_command: String::new(),

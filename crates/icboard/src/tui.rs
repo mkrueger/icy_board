@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::HashMap,
     io::{self, Stdout, stdout},
     sync::{
@@ -27,12 +28,15 @@ use icy_board_engine::icy_board::{
     state::{GraphicsMode, NodeState, PPEExecute},
 };
 use icy_board_tui::{
-    get_text_args,
-    theme::{DOS_BLACK, DOS_BLUE, DOS_LIGHT_GRAY, DOS_LIGHT_GREEN, DOS_RED, DOS_WHITE, DOS_YELLOW},
+    get_text, get_text_args,
+    theme::{DOS_BLACK, DOS_BLUE, DOS_LIGHT_CYAN, DOS_LIGHT_GRAY, DOS_LIGHT_GREEN, DOS_RED, DOS_WHITE, DOS_YELLOW},
 };
 use icy_engine::{BufferType, EditableScreen, ExtMouseMode, MouseMode, Screen, Sixel, TextPane, TextScreen};
 use icy_net::{ConnectionType, channel::ChannelConnection};
-use ratatui::{prelude::*, widgets::Paragraph};
+use ratatui::{
+    prelude::*,
+    widgets::{Paragraph, Wrap},
+};
 use ratatui_image::{Image as RatatuiImage, Resize, picker::Picker, protocol::Protocol};
 use tokio::sync::{Mutex, mpsc};
 
@@ -42,13 +46,13 @@ use local_file_picker::LocalFilePicker;
 
 const STATUS_HELP: &str = "ALT-H=Help ALT-X=Exit";
 
-/// Rows the sysop status bar sits on, kept out of the session's own screen.
-pub(crate) const STATUS_ROWS: u16 = 2;
+fn status_rows(pcboard: bool) -> u16 {
+    if pcboard { 2 } else { 1 }
+}
 
-/// What a local session gets to write on: the console is twenty-five rows and the status
-/// bar keeps the last of them, so the board scrolls in what is left. PCBoard sizes a normal
-/// install the same way - two status lines over twenty-three rows.
-pub(crate) const LOCAL_SCREEN_SIZE: (u16, u16) = (80, 25 - STATUS_ROWS);
+pub(crate) fn local_screen_size(pcboard: bool) -> (u16, u16) {
+    (80, 25 - status_rows(pcboard))
+}
 
 #[derive(Debug, PartialEq)]
 enum SysopHotkey {
@@ -104,6 +108,9 @@ pub struct Tui {
     tx: mpsc::Sender<SendData>,
     screen_generation: Arc<AtomicU64>,
     status_bar: usize,
+    pcboard_bar: bool,
+    show_user_info: bool,
+    user_info_scroll: Cell<u16>,
     handle: Arc<Mutex<Vec<Option<NodeState>>>>,
     node: usize,
     /// The caller this view belongs to. A node index alone is reused by the next call.
@@ -128,8 +135,8 @@ struct RenderedImage {
     scaled_to_viewport: bool,
 }
 
-fn new_terminal_screen() -> TextScreen {
-    let mut screen = TextScreen::new(LOCAL_SCREEN_SIZE);
+fn new_terminal_screen(pcboard_bar: bool) -> TextScreen {
+    let mut screen = TextScreen::new(local_screen_size(pcboard_bar));
     screen.buffer.buffer_type = BufferType::Unicode;
     screen.set_unicode_width(true);
     screen
@@ -143,10 +150,10 @@ fn new_monitor_screen() -> TextScreen {
 
 /// Places the screen and the status bar below it, clamped to the terminal. The bar keeps
 /// its rows, so a screen too tall for the terminal loses rows before the bar does.
-fn terminal_layout(frame_area: Rect, view_size: (u16, u16)) -> (Rect, Option<Rect>) {
+fn terminal_layout(frame_area: Rect, view_size: (u16, u16), pcboard_bar: bool) -> (Rect, Option<Rect>) {
     let (view_width, view_height) = view_size;
     let width = frame_area.width.min(view_width);
-    let status_height = STATUS_ROWS.min(frame_area.height);
+    let status_height = status_rows(pcboard_bar).min(frame_area.height);
     let height = view_height.min(frame_area.height - status_height);
     let total_height = height + status_height;
     let x = frame_area.x + (frame_area.width - width) / 2;
@@ -166,9 +173,10 @@ impl Tui {
         let board = board.clone();
         let bbs2 = bbs.clone();
 
+        let pcboard_bar = board.lock().await.config.options.pcboard_local_status_bar;
         let mut admission = bbs.lock().await;
         let node_state = admission.open_connections.clone();
-        let screen = Arc::new(std::sync::Mutex::new(new_terminal_screen()));
+        let screen = Arc::new(std::sync::Mutex::new(new_terminal_screen(pcboard_bar)));
         let (ui_connection, connection) = ChannelConnection::create_pair();
         let node_state2 = node_state.clone();
 
@@ -198,6 +206,9 @@ impl Tui {
             tx,
             screen_generation,
             status_bar: 0,
+            pcboard_bar,
+            show_user_info: false,
+            user_info_scroll: Cell::default(),
             node,
             session_id: None,
             node_state,
@@ -285,6 +296,9 @@ impl Tui {
             tx,
             screen_generation,
             status_bar: 0,
+            pcboard_bar: true,
+            show_user_info: false,
+            user_info_scroll: Cell::default(),
             node,
             session_id: Some(session_id),
             node_state,
@@ -384,6 +398,24 @@ impl Tui {
                             self.restore_after_picker(&mut terminal)?;
                         }
                     }
+                    event if self.show_user_info => {
+                        if let Event::Key(key) = event {
+                            let scroll = self.user_info_scroll.get();
+                            match key.code {
+                                KeyCode::Up if key.kind != KeyEventKind::Release => self.user_info_scroll.set(scroll.saturating_sub(1)),
+                                KeyCode::Down if key.kind != KeyEventKind::Release => self.user_info_scroll.set(scroll.saturating_add(1)),
+                                KeyCode::Esc | KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                                    self.show_user_info = false;
+                                    terminal.clear()?;
+                                }
+                                KeyCode::Char('i') if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::ALT => {
+                                    self.show_user_info = false;
+                                    terminal.clear()?;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         if !self.display_visible
                             && !(key.code == KeyCode::F(9) && !key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT))
@@ -418,9 +450,13 @@ impl Tui {
                             }
                         } else if key.modifiers.contains(KeyModifiers::ALT) {
                             match key.code {
-                                KeyCode::Char('h') => {
+                                KeyCode::Char('i') if !self.sysop_mode => {
+                                    self.show_user_info = true;
+                                    self.user_info_scroll.set(0);
+                                    terminal.clear()?;
+                                }
+                                KeyCode::Char('h') if self.pcboard_bar => {
                                     self.status_bar = (self.status_bar + 1) % 4;
-                                    //redraw = true;
                                 }
                                 KeyCode::Char('x') => {
                                     if self.sysop_mode {
@@ -507,7 +543,7 @@ impl Tui {
         }
     }
 
-    fn restore_after_picker(&mut self, terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
+    fn restore_after_picker(&mut self, terminal: &mut LocalTerminal) -> io::Result<()> {
         execute!(stdout(), event::DisableBracketedPaste)?;
         terminal.clear()?;
         self.rendered_sixels.clear();
@@ -520,7 +556,7 @@ impl Tui {
         let screen = &self.screen.lock().unwrap();
         let view_width = screen.buffer.terminal_state.width().max(0) as u16;
         let view_height = screen.buffer.terminal_state.height().max(0) as u16;
-        let (area, status_area) = terminal_layout(frame.area(), (view_width, view_height));
+        let (area, status_area) = terminal_layout(frame.area(), (view_width, view_height), self.pcboard_bar);
 
         if self.display_visible {
             for y in 0..area.height as i32 {
@@ -556,17 +592,21 @@ impl Tui {
                 }
             }
         }
-        if let Some(status_area) = status_area {
-            self.draw_statusbar(frame, status_area, status_bar_info);
-        }
         let pos: icy_engine::Position = screen.caret.position();
         let cursor_y = pos.y - screen.first_visible_line();
         // A local caller sees the console cursor, so DECTCEM has to reach it too.
-        if self.display_visible && screen.caret.visible && pos.x >= 0 && pos.x < i32::from(area.width) && cursor_y >= 0 && cursor_y < i32::from(area.height) {
+        if !self.show_user_info
+            && self.display_visible
+            && screen.caret.visible
+            && pos.x >= 0
+            && pos.x < i32::from(area.width)
+            && cursor_y >= 0
+            && cursor_y < i32::from(area.height)
+        {
             frame.set_cursor_position((area.x + pos.x as u16, area.y + cursor_y as u16));
         }
 
-        for image in self.rendered_images.iter().filter(|_| self.display_visible) {
+        for image in self.rendered_images.iter().filter(|_| self.display_visible && !self.show_user_info) {
             let image_y = i32::from(area.y) + image.position.y - screen.first_visible_line();
             if image_y < i32::from(area.y) || image.position.x < 0 {
                 continue;
@@ -575,10 +615,16 @@ impl Tui {
             let image_area = Rect::new(
                 area.x.saturating_add(image.position.x as u16),
                 image_y as u16,
-                size.width.min(frame.area().width.saturating_sub(area.x)),
-                size.height.min(frame.area().height.saturating_sub(image_y as u16)),
+                size.width.min(area.width.saturating_sub(image.position.x as u16)),
+                size.height.min(area.bottom().saturating_sub(image_y as u16)),
             );
             frame.render_widget(RatatuiImage::new(&image.protocol).allow_clipping(true), image_area);
+        }
+        if self.show_user_info {
+            status_bar_info.draw_dialog(frame, area, &self.user_info_scroll);
+        }
+        if let Some(status_area) = status_area {
+            self.draw_statusbar(frame, status_area, status_bar_info);
         }
     }
 
@@ -633,6 +679,10 @@ impl Tui {
 
     fn draw_statusbar(&self, frame: &mut Frame, area: Rect, status_bar_info: StatusBarInfo) {
         if area.is_empty() {
+            return;
+        }
+        if !self.pcboard_bar {
+            status_bar_info.draw_compact_bar(frame, area);
             return;
         }
         frame.buffer_mut().set_style(area, Style::new().bg(DOS_LIGHT_GRAY));
@@ -845,7 +895,7 @@ impl Tui {
                 screen.buffer.terminal_state.height().max(0) as u16,
             );
             // Reported through the same layout that drew it, or the two drift apart.
-            let (area, _) = terminal_layout(Rect::new(0, 0, terminal_size.width, terminal_size.height), view);
+            let (area, _) = terminal_layout(Rect::new(0, 0, terminal_size.width, terminal_size.height), view, self.pcboard_bar);
             (state, area.x, area.y)
         };
         if state.mouse_mode == MouseMode::OFF {
@@ -1020,10 +1070,13 @@ mod sixel_tests {
         let (tx, _receiver) = mpsc::channel(1);
         Tui {
             sysop_mode: false,
-            screen: Arc::new(std::sync::Mutex::new(new_terminal_screen())),
+            screen: Arc::new(std::sync::Mutex::new(new_terminal_screen(true))),
             tx,
             screen_generation: Arc::new(AtomicU64::new(0)),
             status_bar: 0,
+            pcboard_bar: true,
+            show_user_info: false,
+            user_info_scroll: Cell::default(),
             handle: Arc::new(Mutex::new(Vec::new())),
             node: 0,
             session_id: None,
@@ -1193,7 +1246,7 @@ EXIT
                             icy_board_engine::icy_board::state::virtual_screen::parse_into_screen(&mut parser, &mut tui.screen.lock().unwrap(), &[*byte]);
                         }
                     }
-                    let backend = ratatui::backend::TestBackend::new(width, height + STATUS_ROWS);
+                    let backend = ratatui::backend::TestBackend::new(width, height + status_rows(tui.pcboard_bar));
                     let mut terminal = Terminal::new(backend).unwrap();
                     terminal.draw(|frame| tui.ui(frame, StatusBarInfo::default())).unwrap();
 
@@ -1224,7 +1277,7 @@ EXIT
                     }
                     drop(screen);
                     if cells > 1 && edge == " " {
-                        let mut clipped = Terminal::new(ratatui::backend::TestBackend::new(3, height + STATUS_ROWS)).unwrap();
+                        let mut clipped = Terminal::new(ratatui::backend::TestBackend::new(3, height + status_rows(tui.pcboard_bar))).unwrap();
                         clipped.draw(|frame| tui.ui(frame, StatusBarInfo::default())).unwrap();
                         assert_eq!(clipped.backend().buffer()[(2, 3)].symbol(), " ", "clipped {context}");
                     }
@@ -1246,7 +1299,7 @@ EXIT
     /// fills an eighty by twenty-five console exactly.
     #[test]
     fn a_local_screen_and_the_bar_fill_a_25_row_console() {
-        let (screen, status) = terminal_layout(Rect::new(0, 0, 80, 25), LOCAL_SCREEN_SIZE);
+        let (screen, status) = terminal_layout(Rect::new(0, 0, 80, 25), local_screen_size(true), true);
 
         assert_eq!(screen, Rect::new(0, 0, 80, 23));
         assert_eq!(status, Some(Rect::new(0, 23, 80, 2)));
@@ -1269,6 +1322,140 @@ EXIT
             assert!(row(23).starts_with("1(Local)"));
             assert_eq!(terminal.get_cursor_position().unwrap(), (label.len() as u16, 22).into());
         }
+    }
+
+    #[test]
+    fn icyboard_local_console_preserves_row_24_and_shows_caller_details() {
+        let mut tui = test_tui();
+        tui.pcboard_bar = false;
+        tui.screen = Arc::new(std::sync::Mutex::new(new_terminal_screen(false)));
+        AnsiParser::default().parse(b"\x1b[24;1HLast ANSI row", &mut icy_engine::ScreenSink::new(&mut *tui.screen.lock().unwrap()));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 25)).unwrap();
+        for open in [false, true, false] {
+            tui.show_user_info = open;
+            terminal
+                .draw(|frame| {
+                    tui.ui(
+                        frame,
+                        StatusBarInfo {
+                            user_name: "Alex".repeat(30),
+                            cur_security: 42,
+                            email: "alex@example.test".into(),
+                            logon_time: Utc::now() - chrono::Duration::minutes(67),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            assert!(row(23).starts_with("Last ANSI row"));
+            let bar = row(24);
+            assert!(bar.starts_with(" Alex"));
+            assert!(bar.contains("Sec 42"));
+            assert!(bar.contains(&format!("{} 01:07:", get_text("local_connected"))));
+            assert!(bar.contains('\u{2026}'));
+            assert!(bar.ends_with("Alt+I Info "));
+            assert!((0..80).all(|x| buffer[(x, 24)].fg == DOS_YELLOW && buffer[(x, 24)].bg == DOS_BLUE));
+            assert_eq!((0..23).any(|y| row(y).contains("alex@example.test")), open);
+            if open {
+                let colons = |y: u16| row(y).chars().enumerate().filter(|(_, c)| *c == ':').map(|(i, _)| i).collect::<Vec<_>>();
+                let table: Vec<_> = (0..23).map(colons).filter(|colons| colons.len() == 2).collect();
+                assert!(table.len() >= 5, "{table:?}");
+                assert!(table.iter().all(|colons| *colons == table[0]), "colons are not aligned: {table:?}");
+                let wide = (0..23).find(|&y| row(y).contains("alex@example.test")).unwrap();
+                assert_eq!(colons(wide)[0], table[0][0]);
+                assert_eq!(buffer[(2, 12)].bg, DOS_BLUE);
+            }
+            assert_eq!(terminal.backend().cursor_visible(), !open);
+        }
+    }
+
+    #[test]
+    fn narrow_local_caller_dialog_stacks_fields_without_losing_values() {
+        let mut tui = test_tui();
+        tui.pcboard_bar = false;
+        tui.screen = Arc::new(std::sync::Mutex::new(new_terminal_screen(false)));
+        tui.show_user_info = true;
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 25)).unwrap();
+        terminal
+            .draw(|frame| {
+                tui.ui(
+                    frame,
+                    StatusBarInfo {
+                        user_name: "Alex".into(),
+                        cur_security: 110,
+                        date_format: "%Y-%m-%d".into(),
+                        email: "alex@example.test".into(),
+                        logon_time: Utc::now(),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<_> = (0..24).map(|y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>()).collect();
+        let colon_column = |key, value| {
+            let label = get_text(key);
+            let row = rows.iter().find(|row| row.contains(&label) && row.contains(value)).expect(&label);
+            row.chars().position(|ch| ch == ':').unwrap()
+        };
+        let name_column = colon_column("local_caller_name", "Alex");
+        assert_eq!(colon_column("local_caller_security", "110"), name_column);
+        assert_eq!(colon_column("local_caller_last_login", "1970-01-01"), name_column);
+        assert_eq!(colon_column("local_caller_email", "alex@example.test"), name_column);
+        assert_eq!(buffer[(0, 24)].bg, DOS_BLUE);
+    }
+
+    #[test]
+    fn caller_dialog_wraps_and_scrolls_comments_and_shows_remaining_time() {
+        let info = StatusBarInfo {
+            user_name: "Alex".into(),
+            logon_time: Utc::now() - chrono::Duration::minutes(7),
+            local_session_clock: Some((Utc::now() - chrono::Duration::minutes(5), 35)),
+            cmt1: format!("Comment starts {} comment ends.", "more words ".repeat(120)),
+            ..Default::default()
+        };
+        let scroll = Cell::new(0);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut draw = || {
+            terminal.draw(|frame| info.draw_dialog(frame, frame.area(), &scroll)).unwrap();
+            (0..24)
+                .map(|y| (0..80).map(|x| terminal.backend().buffer()[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let top = draw();
+        assert!(top.iter().any(|row| row.contains(&get_text("local_caller_session"))));
+        assert!(top.iter().any(|row| row.contains("00:07:") && row.contains("30 min")));
+        assert!(top.iter().any(|row| row.contains("Comment starts")));
+        let wrapped = top.iter().filter(|row| row.contains("more words")).count();
+        assert!(wrapped > 1, "{top:?}");
+        assert!(!top.iter().any(|row| row.contains("comment ends.")));
+        scroll.set(u16::MAX);
+        let bottom = draw();
+        assert!(scroll.get() < u16::MAX);
+        assert!(bottom.iter().any(|row| row.contains("comment ends.")));
+        assert!(bottom.iter().any(|row| row.contains(&get_text("local_caller_statistics"))));
+    }
+
+    #[test]
+    fn compact_bar_hides_the_hint_before_security_and_omits_security_before_login() {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
+        let mut info = StatusBarInfo {
+            user_name: "Alex".repeat(30),
+            cur_security: 110,
+            logon_time: Utc::now(),
+            ..Default::default()
+        };
+        let mut draw = |info: &StatusBarInfo| {
+            terminal.draw(|frame| info.draw_compact_bar(frame, frame.area())).unwrap();
+            (0..40).map(|x| terminal.backend().buffer()[(x, 0)].symbol()).collect::<String>()
+        };
+        let bar = draw(&info);
+        assert!(bar.contains("Sec 110") && bar.contains('\u{2026}') && !bar.contains("Alt+I"), "{bar:?}");
+        info.user_name.clear();
+        let bar = draw(&info);
+        assert!(bar.contains(&get_text("local_no_caller")) && !bar.contains("Sec"), "{bar:?}");
     }
 
     /// A PPE that hides the cursor with DECTCEM means it for the local console too.
@@ -1298,7 +1485,7 @@ EXIT
     #[test]
     fn the_terminal_around_it_does_not_size_the_console() {
         for height in 25..=40 {
-            let (screen, status) = terminal_layout(Rect::new(0, 0, 100, height), LOCAL_SCREEN_SIZE);
+            let (screen, status) = terminal_layout(Rect::new(0, 0, 100, height), local_screen_size(true), true);
 
             assert_eq!((screen.width, screen.height), (80, 23), "the board area moved at {height} rows");
             assert_eq!(status.map(|bar| bar.height), Some(2), "the bar moved at {height} rows");
@@ -1309,7 +1496,7 @@ EXIT
     /// because a monitor without its bar is what issue 24 reported.
     #[test]
     fn a_monitor_keeps_its_bar_when_the_callers_screen_is_too_tall() {
-        let (screen, status) = terminal_layout(Rect::new(0, 0, 80, 25), (80, 25));
+        let (screen, status) = terminal_layout(Rect::new(0, 0, 80, 25), (80, 25), true);
 
         assert_eq!(screen, Rect::new(0, 0, 80, 23));
         assert_eq!(status, Some(Rect::new(0, 23, 80, 2)));
@@ -1318,7 +1505,7 @@ EXIT
     /// A screen an ANSI sequence made bigger is shown at that size, bar included.
     #[test]
     fn a_screen_resized_by_ansi_is_shown_at_its_own_size() {
-        let (screen, status) = terminal_layout(Rect::new(0, 0, 120, 45), (120, 40));
+        let (screen, status) = terminal_layout(Rect::new(0, 0, 120, 45), (120, 40), true);
 
         assert_eq!(screen, Rect::new(0, 1, 120, 40));
         assert_eq!(status, Some(Rect::new(0, 41, 120, 2)));
@@ -1499,11 +1686,14 @@ EXIT
     }
 }
 
-fn init_terminal() -> io::Result<Terminal<CrosstermBackend<Stdout>>> {
+type LocalTerminal = Terminal<icy_board_tui::term::IcyBoardBackend<Stdout>>;
+
+fn init_terminal() -> io::Result<LocalTerminal> {
     // Don't call ratatui::init() here - the main terminal is already initialized
     // (raw mode enabled, alternate screen entered) by main.rs. We just need a
     // Terminal struct for drawing.
-    Terminal::new(CrosstermBackend::new(stdout()))
+    // The backend maps DOS colour slots to VGA RGB, as on the call-waiting screen.
+    Terminal::new(icy_board_tui::term::IcyBoardBackend::new(stdout()))
 }
 
 pub fn print_exit_screen() {
@@ -1527,6 +1717,41 @@ pub fn print_exit_screen() {
     stdout().execute(MoveTo(0, 1)).unwrap();
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+fn fit_status_text(text: &str, width: usize) -> String {
+    if Line::raw(text).width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let span = Span::raw(text);
+    let mut clipped = String::new();
+    let mut used = 0;
+    for grapheme in span.styled_graphemes(Style::default()) {
+        used += Line::raw(grapheme.symbol).width();
+        if used >= width {
+            break;
+        }
+        clipped.push_str(grapheme.symbol);
+    }
+    clipped.push('\u{2026}');
+    clipped
+}
+
 #[derive(Default)]
 pub struct StatusBarInfo {
     pub user_name: String,
@@ -1541,6 +1766,7 @@ pub struct StatusBarInfo {
     pub graphics_mode: GraphicsMode,
     pub last_on: chrono::DateTime<Utc>,
     pub logon_time: chrono::DateTime<Utc>,
+    pub local_session_clock: Option<(chrono::DateTime<Utc>, i32)>,
     pub msg_left: u64,
     pub msg_read: u64,
     pub today_ul: u64,
@@ -1554,18 +1780,201 @@ pub struct StatusBarInfo {
 }
 
 impl StatusBarInfo {
+    fn connected_time(&self) -> String {
+        let seconds = (Utc::now() - self.logon_time).num_seconds().max(0);
+        format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    }
+
+    fn draw_compact_bar(&self, frame: &mut Frame, area: Rect) {
+        let clock = self.connected_time();
+        let connected = format!("{} {clock}", get_text("local_connected"));
+        let (name, full, short) = if self.user_name.is_empty() {
+            (get_text("local_no_caller"), format!(" │ {connected} "), format!(" │ {clock} "))
+        } else {
+            let security = format!("Sec {}", self.cur_security);
+            (
+                self.user_name.clone(),
+                format!(" │ {security} │ {connected} "),
+                format!(" │ {security} │ {clock} "),
+            )
+        };
+        let with_hint = format!("{full}│ Alt+I Info ");
+        let available = usize::from(area.width).saturating_sub(12);
+        let suffix = [with_hint, full, short, format!(" │ {clock} ")]
+            .into_iter()
+            .find(|suffix| Line::raw(suffix).width() <= available)
+            .unwrap_or_default();
+        let style = Style::new().fg(DOS_YELLOW).bg(DOS_BLUE);
+        let suffix_width = Line::raw(&suffix).width() as u16;
+        let [caller, details] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(suffix_width)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(fit_status_text(&format!(" {name}"), usize::from(caller.width))).style(style),
+            caller,
+        );
+        frame.render_widget(Paragraph::new(suffix).style(style), details);
+    }
+
+    fn draw_dialog(&self, frame: &mut Frame, area: Rect, scroll: &Cell<u16>) {
+        let theme = crate::cws_chrome::theme();
+        let footer = |key| Line::styled(format!(" {} ", get_text(key)), theme.dialog_box).centered();
+        let mut block = crate::cws_chrome::panel(&get_text("local_caller_title"));
+        if self.user_name.is_empty() {
+            let dialog = area.centered(Constraint::Length(area.width.min(44)), Constraint::Length(5));
+            frame.render_widget(ratatui::widgets::Clear, dialog);
+            let text = Paragraph::new(get_text("local_no_caller")).centered().style(Style::new().fg(DOS_WHITE));
+            frame.render_widget(
+                text.block(block.title_bottom(footer("local_caller_close")).padding(ratatui::widgets::Padding::vertical(1))),
+                dialog,
+            );
+            return;
+        }
+
+        let remaining = match self.local_session_clock {
+            Some((_, 0)) => get_text("local_caller_unlimited"),
+            Some((start, limit)) => {
+                let minutes = (i64::from(limit) - (Utc::now() - start).num_minutes()).max(0);
+                format!("{minutes} min")
+            }
+            None => "\u{2014}".into(),
+        };
+        let files = |count: u64, bytes: u64| format!("{count} ({})", format_bytes(bytes));
+        let mut sections = [
+            (
+                "local_caller_session",
+                vec![
+                    vec![
+                        ("local_caller_name", self.user_name.clone()),
+                        ("local_caller_security", self.cur_security.to_string()),
+                    ],
+                    vec![
+                        ("local_caller_conference", self.current_conf.to_string()),
+                        ("local_caller_last_login", self.last_on.format(&self.date_format).to_string()),
+                    ],
+                    vec![("local_caller_duration", self.connected_time()), ("local_caller_remaining", remaining)],
+                ],
+            ),
+            (
+                "local_caller_contact",
+                vec![
+                    vec![("local_caller_city", self.city.clone()), ("local_caller_home_phone", self.home_phone.clone())],
+                    vec![("local_caller_business_phone", self.bus_phone.clone())],
+                    vec![("local_caller_email", self.email.clone())],
+                    vec![("local_caller_comment", self.cmt1.clone())],
+                    vec![("local_caller_sysop_comment", self.cmt2.clone())],
+                ],
+            ),
+            (
+                "local_caller_statistics",
+                vec![
+                    vec![
+                        ("local_caller_uploads", files(self.up, self.upbytes)),
+                        ("local_caller_messages_read", self.msg_read.to_string()),
+                    ],
+                    vec![
+                        ("local_caller_downloads", files(self.dn, self.dnbytes)),
+                        ("local_caller_messages_written", self.msg_left.to_string()),
+                    ],
+                    vec![("local_caller_calls", self.times_on.to_string())],
+                ],
+            ),
+        ]
+        .map(|(section, rows)| {
+            (
+                section,
+                rows.into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .map(|(key, value)| {
+                                let value = if value.trim().is_empty() { "\u{2014}".into() } else { value };
+                                (get_text(key), value)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+
+        let width = |text: &str| Line::raw(text).width();
+        let rows = || sections.iter().flat_map(|(_, rows)| rows);
+        let column_width =
+            |column: usize, of: fn(&(String, String)) -> &String| rows().filter_map(|row| row.get(column)).map(|cell| width(of(cell))).max().unwrap_or(0);
+        let mut left_label = column_width(0, |cell| &cell.0);
+        let right_label = column_width(1, |cell| &cell.0);
+        let right_value = column_width(1, |cell| &cell.1).min(12);
+
+        const GAP: usize = 3;
+        let dialog_width = area.width.min(80);
+        let right_width = right_label + 3 + right_value;
+        let left_width = usize::from(dialog_width).saturating_sub(4 + right_width + GAP);
+        let stacked = left_width < left_label + 3 + 8;
+        let padding = u16::from(!stacked);
+        let inner_width = dialog_width.saturating_sub(2 + 2 * padding);
+        if stacked {
+            left_label = left_label.max(right_label);
+        }
+        let field = |label: &str, label_width: usize, value: String| {
+            let padding = " ".repeat(label_width.saturating_sub(width(label)));
+            [
+                Span::styled(format!("{label}{padding} : "), Style::new().fg(DOS_LIGHT_CYAN)),
+                Span::styled(value, Style::new().fg(DOS_WHITE)),
+            ]
+        };
+        let mut lines = Vec::new();
+        for (section, rows) in &mut sections {
+            lines.push(Line::styled(format!("\u{2500} {}", get_text(section)), theme.dialog_box.bold()));
+            for row in rows {
+                if let [(left, left_text), (right, right_text)] = row.as_slice()
+                    && !stacked
+                {
+                    let left = field(left, left_label, fit_status_text(left_text, left_width - left_label - 3));
+                    let used = left.iter().map(Span::width).sum::<usize>();
+                    let right = field(right, right_label, fit_status_text(right_text, right_value));
+                    lines.push(Line::from(
+                        left.into_iter()
+                            .chain([Span::raw(" ".repeat(left_width + GAP - used))])
+                            .chain(right)
+                            .collect::<Vec<_>>(),
+                    ));
+                } else {
+                    for (label, value) in row {
+                        let mut paragraphs = value.lines();
+                        lines.push(Line::from(field(label, left_label, paragraphs.next().unwrap_or_default().to_owned()).to_vec()));
+                        lines.extend(paragraphs.map(|text| Line::styled(text.to_owned(), Style::new().fg(DOS_WHITE))));
+                    }
+                }
+            }
+        }
+        let paragraph = Paragraph::new(lines).wrap(Wrap { trim: true });
+        let line_count = paragraph.line_count(inner_width);
+        let height = line_count.saturating_add(2).min(usize::from(area.height)) as u16;
+        let dialog = area.centered(Constraint::Length(dialog_width), Constraint::Length(height));
+        let max_scroll = line_count.saturating_sub(usize::from(height.saturating_sub(2))).min(usize::from(u16::MAX)) as u16;
+        scroll.set(scroll.get().min(max_scroll));
+        block = block
+            .padding(ratatui::widgets::Padding::horizontal(padding))
+            .title_bottom(footer(if max_scroll > 0 { "local_caller_scroll" } else { "local_caller_close" }));
+        frame.render_widget(ratatui::widgets::Clear, dialog);
+        frame.render_widget(paragraph.block(block).scroll((scroll.get(), 0)), dialog);
+    }
+
     pub async fn get_info(board: &Arc<tokio::sync::Mutex<IcyBoard>>, node_state: &Arc<Mutex<Vec<Option<NodeState>>>>, node: usize) -> Self {
         // Read node_state fields and drop the lock before acquiring the board lock,
         // to avoid holding both locks simultaneously (which can deadlock with the
         // BBS thread that acquires them in the opposite order).
-        let (current_conf, graphics_mode, logon_time, cur_user) = {
+        let (current_conf, graphics_mode, logon_time, cur_user, local_session_clock) = {
             let l = node_state.lock().await;
             let ns = l[node].as_ref().unwrap();
-            (ns.cur_conference, ns.graphics_mode, ns.logon_time, ns.cur_user as usize)
+            (ns.cur_conference, ns.graphics_mode, ns.logon_time, ns.cur_user as usize, ns.local_session_clock)
         };
         let board = board.lock().await;
         if cur_user >= board.users.len() {
-            return Default::default();
+            return Self {
+                logon_time,
+                local_session_clock,
+                current_conf,
+                graphics_mode,
+                ..Default::default()
+            };
         }
 
         let cur_security = board.users[cur_user].security_level;
@@ -1577,7 +1986,7 @@ impl StatusBarInfo {
         let dnbytes = board.users[cur_user].stats.total_dnld_bytes;
         let dn = board.users[cur_user].stats.num_downloads;
         let today_dn = board.users[cur_user].stats.today_dnld_bytes;
-        let today_ul = board.users[cur_user].stats.total_dnld_bytes;
+        let today_ul = board.users[cur_user].stats.today_upld_bytes;
         let last_on = board.users[cur_user].stats.last_on;
         let msg_left = board.users[cur_user].stats.messages_left;
         let msg_read = board.users[cur_user].stats.messages_read;
@@ -1600,6 +2009,7 @@ impl StatusBarInfo {
             graphics_mode,
             last_on,
             logon_time,
+            local_session_clock,
             msg_left,
             msg_read,
             today_ul,

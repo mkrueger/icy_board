@@ -138,6 +138,35 @@ error_parent_board_config_help =
     Kommandohilfe: { $program } --help
     Anleitung: https://github.com/mkrueger/icy_board/blob/main/docs/gettingstarted.md
 run_ppe_completed = Ausführung abgeschlossen - beliebige Taste zum Beenden
+pcboard_local_status_bar = Lokale PCBoard-Statusleiste
+pcboard_local_status_bar-status = Zwei PCBoard-Statuszeilen statt einer IcyBoard-Zeile verwenden
+pcboard_local_status_bar-help = Standardmäßig bleiben lokal 24 Zeilen für die BBS-Anzeige. Diese Option aktiviert die klassische Ansicht mit 23 Zeilen.
+local_connected = Verbunden
+local_no_caller = Nicht angemeldet
+local_caller_title = Benutzerinformationen
+local_caller_close = Esc: Schließen
+local_caller_scroll = ↑↓ Scrollen · Esc: Schließen
+local_caller_session = Sitzung
+local_caller_contact = Kontakt
+local_caller_statistics = Statistik
+local_caller_duration = Verbunden
+local_caller_remaining = Restzeit
+local_caller_unlimited = Unbegrenzt
+local_caller_name = Name
+local_caller_city = Ort
+local_caller_home_phone = Tel. privat
+local_caller_business_phone = Tel. geschäftlich
+local_caller_security = Sicherheitsstufe
+local_caller_conference = Konferenz
+local_caller_calls = Anrufe
+local_caller_last_login = Letzter Anruf
+local_caller_uploads = Uploads
+local_caller_downloads = Downloads
+local_caller_messages_read = Nachr. gelesen
+local_caller_messages_written = Nachr. geschrieben
+local_caller_email = E-Mail
+local_caller_comment = Kommentar
+local_caller_sysop_comment = SysOp-Kommentar
 
 option_not_read_yet = wird vom Board noch nicht ausgewertet
 option_imported_only = stammt aus dem PCBoard-Import und wird nicht ausgewertet
