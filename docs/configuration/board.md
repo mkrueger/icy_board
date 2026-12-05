@@ -491,7 +491,7 @@ All `[options]` fields are optional within the required table:
 | Field | Type | Missing / New | Meaning |
 | --- | --- | --- | --- |
 | `give_user_password_to_doors` | boolean | false / false | Permit passing user passwords to doors. |
-| `pcboard_local_status_bar` | boolean | false / false | Local console only. The default IcyBoard bar leaves 80×24 cells for the session; enable the classic two-line PCBoard bar for 80×23. Set this under Configuration Switches in `icbsetup`. In either style, Alt+I shows caller details; Esc closes them. |
+| `pcboard_local_status_bar` | boolean | false / false | Local console only. The default IcyBoard bar leaves 80×24 cells for the session; enable the classic two-line PCBoard bar for 80×23. Set this under Sysop Information in `icbsetup`. In either style, Alt+I shows caller details; Esc closes them. |
 | `call_log` | boolean | false / true | Enable caller logging. |
 | `page_bell` | boolean | false / true | Sound the operator paging bell. |
 | `page_notification_command` | string | `""` / `""` | Optional shell command when paging begins; receives `ICB_PAGE_NODE` and `ICB_PAGE_USER` environment variables. |
